@@ -299,11 +299,16 @@ def apply_hook_result(rec: dict[str, Any], hook: str, result: dict[str, Any]) ->
         sr = result["scanner_result"]
         new["codeql"] = sr
         return new, f"codeql SARIF reloaded -> {sr.get('status')} (rule={sr.get('rule_id')}, v{sr.get('version')})"
-    if hook == "fetch_code_slice":
-        new["source_available"] = True
+    if hook in ("fetch_code_slice", "inspect_enclosing_method"):
+        code = result.get("code_slice")
+        if isinstance(code, str) and code.strip():
+            previous = new.get("code_slice") or ""
+            excerpt = f"Verified excerpt ({result.get('line_range')}):\n{code}"
+            new["code_slice"] = f"{previous}\n\n{excerpt}".strip()
+            new["source_available"] = True
+        elif hook == "fetch_code_slice":
+            new["source_available"] = True
         return new, f"retrieved source lines {result.get('line_range')}"
-    if hook == "inspect_enclosing_method":
-        return new, f"enclosing method lines {result.get('line_range')} attached for reviewer"
     return new, "ok"
 
 
@@ -339,6 +344,7 @@ def run_controller(
     um_override: str | None = None,
     hook_fn: HookFn | None = None,
     available: frozenset[str] | None = None,
+    reassess_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Decide one record. Returns the record with action, u-levels and a full trace."""
     if hook_fn is None:
@@ -353,10 +359,14 @@ def run_controller(
     trace: list[dict[str, Any]] = []
     evidence_collected: list[dict[str, Any]] = []
     used: list[str] = []
+    reassessments: list[dict[str, Any]] = []
+    reassessment_failure: str | None = None
 
     while True:
         gaps = evidence_gaps(state, sig["verdict"])
         action, reason = decide_step(u_m, gaps, used, available)
+        if reassessment_failure:
+            action, reason = "ESCALATE", reassessment_failure
         step = {"step": len(trace) + 1, "u_m_level": u_m, "u_e_level": u_e_level(gaps),
                 "evidence_gaps": gaps, "action": action, "reason": reason}
         trace.append(step)
@@ -371,6 +381,47 @@ def run_controller(
                      "hook_ok": bool(result.get("ok")), "hook_result": note})
         evidence_collected.append({k: v for k, v in result.items() if k != "code_slice"} |
                                   ({"code_slice": result["code_slice"]} if "code_slice" in result else {}))
+        if reassess_fn is not None and result.get("ok"):
+            # Reassess only accepted evidence, never decisions, traces or labels.
+            if state.get("manifest_hash_match") == "mismatch":
+                reassessment_failure = "source integrity failed during verification; model reassessment blocked"
+                step["reassessment_status"] = "BLOCKED_SOURCE_INTEGRITY"
+                continue
+            if (result.get("case_id") not in (None, rec["case_id"])
+                    or not result.get("source_hash")):
+                reassessment_failure = "verification result is not bound to the public source; reassessment blocked"
+                step["reassessment_status"] = "BLOCKED_SOURCE_BINDING"
+                continue
+            visible = {key: state[key] for key in (
+                "case_id", "variant_id", "cwe", "claim", "file", "line_range", "source_hash",
+                "semgrep", "codeql", "source_available", "code_slice"
+            ) if key in state}
+            attempt = {"after_verify_call": len(used), "hook": hook}
+            reassessments.append(attempt)
+            try:
+                fresh = reassess_fn(json.loads(json.dumps(visible)))
+                fresh_sig = agent_signals(fresh)
+                if (fresh.get("case_id") != rec["case_id"]
+                        or fresh.get("variant_id") != rec["variant_id"]
+                        or fresh_sig["status"] != "MODEL_ASSESSED"
+                        or fresh_sig["u_m"] == "UNSET"
+                        or fresh_sig["verdict"] not in (
+                            "VULNERABLE", "NOT_VULNERABLE", "INSUFFICIENT_EVIDENCE")):
+                    raise ValueError("Invalid reassessment response")
+                sig = fresh_sig
+                u_m = um_override or sig["u_m"]
+                u_m_source = "cli_override" if um_override else "lane4_reassessment"
+                attempt.update({"status": "MODEL_ASSESSED", "assessment": fresh})
+                step.update({"reassessment_status": "MODEL_ASSESSED",
+                             "reassessed_verdict": sig["verdict"], "reassessed_u_m_level": u_m})
+            except Exception as exc:
+                # Never fall back to the earlier conclusion after a failed model update.
+                sig = {"u_m": "UNSET", "u_e": "UNSET", "verdict": None,
+                       "status": "MODEL_REASSESSMENT_FAILED"}
+                u_m, u_m_source = "UNSET", "reassessment_failed"
+                attempt.update({"status": "MODEL_REASSESSMENT_FAILED", "error_type": type(exc).__name__})
+                step["reassessment_status"] = "MODEL_REASSESSMENT_FAILED"
+                reassessment_failure = "model reassessment failed; human review required"
 
     final_gaps = trace[-1]["evidence_gaps"]
     out = json.loads(json.dumps(rec))  # original evidence stays as observed
@@ -399,6 +450,14 @@ def run_controller(
             "decided_at_utc": datetime.now(timezone.utc).isoformat(),
         },
     })
+    if reassess_fn is not None:
+        out["decision"].update({
+            "policy_version": POLICY_VERSION + "+reassessment-v1",
+            "automatic_reassessment": True,
+            "reassessment_calls": len(reassessments),
+            "max_reassessment_calls": MAX_VERIFY_STEPS,
+            "reassessments": reassessments,
+        })
     return out
 
 

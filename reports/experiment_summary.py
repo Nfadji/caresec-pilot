@@ -17,13 +17,15 @@ def main(argv=None):
     truth = summarize.load_truth(args.truth, [c['case_id'] for c in metadata['cases']]) if args.truth.is_file() else None
     metrics = summarize.compute(rows, truth)
     unavailable = sum(not r['eligible'] for r in metadata['observations'])
+    automatic = metadata.get('automatic_reassessment', False)
+    reassessment_note = ('B3 automatically reassesses after each successful, source-bound verification hook (at most two per observation). ' if automatic else 'B3 has bounded hooks but no automatic model reassessment after those hooks. ')
     text = summarize.render(metrics)
     text += ('\n## Experiment scope and limitations\n\n'
         f"Protocol: {metadata['protocol']}. Model: {metadata['model']}.\n\n"
         f'{unavailable} unavailable observations remain missing in the table denominators; they are not model deferrals.\n\n'
         'B1 uses full source without scanners, with one response reused across eligible conditions per case. '
         'B2 and B3 start with the same full source and condition-specific scanner evidence. '
-        'B3 has bounded hooks but no automatic model reassessment after those hooks. '
+        + reassessment_note +
         'These experimental inputs differ from earlier metadata-only demonstrations.\n\n'
         f"Run completed: {(run / 'completed.json').is_file()}. "
         f"Semgrep available at start: {metadata['semgrep_available']}.\n")

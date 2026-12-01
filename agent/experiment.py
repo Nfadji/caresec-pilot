@@ -78,7 +78,7 @@ def write_json(path, value):
         stream.write(json.dumps(value, indent=2) + '\n')
 
 
-def execute(plan, sources, out, model_call=None):
+def execute(plan, sources, out, model_call=None, reassess=False):
     from agent.evaluate import assess_with_gemini
     from controller.decide import run_controller
     model_call = model_call or assess_with_gemini
@@ -110,7 +110,20 @@ def execute(plan, sources, out, model_call=None):
         write_json(out / 'reports' / 'agent_b1' / f'{vid}_assessment.json', b1)
         b2 = assessment(rec, integrity, model_call(rec))
         write_json(out / 'reports' / 'agent' / f'{vid}_assessment.json', b2)
-        b3 = run_controller(rec, b2)
+        if reassess:
+            reassessment_number = 0
+            def reassess_model(updated):
+                nonlocal reassessment_number
+                reassessment_number += 1
+                if compute_sha256(_case_path(cid)) != source['raw_sha256']:
+                    raise ValueError(f'{cid}: source changed; reassessment stopped')
+                write_json(out / 'reassessment_inputs' / f'{vid}_step{reassessment_number}.json', updated)
+                fresh = assessment(updated, integrity, model_call(updated))
+                write_json(out / 'reports' / 'reassessments' / f'{vid}_step{reassessment_number}.json', fresh)
+                return fresh
+            b3 = run_controller(rec, b2, reassess_fn=reassess_model)
+        else:
+            b3 = run_controller(rec, b2)
         write_json(out / 'reports' / 'controller' / f'{vid}.json', b3)
         print(f"{vid}: B1={b1['verdict']} B2={b2['verdict']} B3={b3['action']} verify={b3['decision']['verify_calls']}", flush=True)
 
@@ -138,7 +151,8 @@ def main(argv=None):
     print(f'Semgrep executable found: {bool(shutil.which("semgrep"))}')
     print('Protocol: same full source for all methods; B hides scanners only; D strips scanner provenance.')
     print('B1 is reused across eligible conditions for each case; these are not independent model runs.')
-    print('B3 uses the existing controller with at most two hooks. Automatic model reassessment is not implemented.')
+    print('B3: at most two hooks, with automatic model reassessment after each successful, source-bound hook.')
+    print(f'Maximum additional reassessment calls: {2 * eligible}; SDK retries may add API requests.')
     if not args.execute:
         print('Preview only: no model calls or output files. Add --execute to run.')
         return 0
@@ -146,7 +160,7 @@ def main(argv=None):
         parser.error('GEMINI_API_KEY is not configured in this terminal')
     if not os.getenv('GEMINI_MODEL'):
         parser.error('Set GEMINI_MODEL explicitly so the run model is recorded')
-    metadata = {'protocol': 'full-source-starter-v1', 'cases': [{'case_id': cid, 'cwe': next(p['evidence']['cwe'] for p in plan if p['evidence']['case_id'] == cid)} for cid in case_ids],
+    metadata = {'protocol': 'full-source-reassessment-v2', 'cases': [{'case_id': cid, 'cwe': next(p['evidence']['cwe'] for p in plan if p['evidence']['case_id'] == cid)} for cid in case_ids],
         'model': os.environ['GEMINI_MODEL'], 'temperature': 0, 'seed': None,
         'note': 'No API seed is set; temperature zero does not guarantee deterministic responses.',
         'started_at_utc': datetime.now(timezone.utc).isoformat(),
@@ -154,13 +168,13 @@ def main(argv=None):
         'git_status': subprocess.check_output(['git', '-C', str(REPO_ROOT), 'status', '--short'], text=True).strip(),
         'source_checks': sources, 'semgrep_available': bool(shutil.which('semgrep')),
         'observations': [{k: v for k, v in p.items() if k != 'evidence'} for p in plan],
-        'b1_reused_per_case': True, 'automatic_reassessment': False}
+        'b1_reused_per_case': True, 'automatic_reassessment': True, 'max_reassessment_calls_per_observation': 2}
     # Create the run manifest first so interrupted experiments remain identifiable.
     out.mkdir(parents=True, exist_ok=False)
     write_json(out / 'run.json', metadata)
     # execute expects a new folder; use its own subfolder for all outputs.
     try:
-        execute(plan, sources, out / 'results')
+        execute(plan, sources, out / 'results', reassess=True)
     except Exception as error:
         write_json(out / 'failure.json', {'error_type': type(error).__name__, 'note': 'Run interrupted; retained outputs are partial. See terminal for error.'})
         raise
