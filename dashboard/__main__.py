@@ -1,4 +1,4 @@
-"""Local read-only CARE-Sec dashboard: python -m dashboard."""
+"""Local CARE-Sec experiment dashboard: python -m dashboard."""
 from __future__ import annotations
 import argparse
 import json
@@ -93,14 +93,57 @@ def run_results(root, key):
     return {'run': info, 'records': records, 'warnings': warnings}
 
 
-def handler(root):
+def handler(root, jobs=None):
+    from dashboard.jobs import Jobs
+    jobs = jobs or Jobs(root)
     class Handler(BaseHTTPRequestHandler):
+        def valid_host(self):
+            return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
+
+        def do_POST(self):
+            if (not self.valid_host() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}'
+                    or self.headers.get('X-CARESEC-Token') != jobs.token):
+                self.send_error(403)
+                return
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0 < length <= 4096:
+                    raise ValueError('Invalid request size')
+                payload=json.loads(self.rfile.read(length))
+                if not isinstance(payload,dict):
+                    raise ValueError('Invalid request')
+                if self.path == '/api/plan':
+                    result=jobs.plan(payload.get('cases'))
+                elif self.path == '/api/start' and payload.get('confirmed') is True and isinstance(payload.get('plan'),str):
+                    result=jobs.start(payload['plan'])
+                else:
+                    raise ValueError('Preview and explicitly confirm before starting')
+                status=200
+            except (ValueError, OSError, ImportError, KeyError, TypeError):
+                result={'error':'Cannot prepare or start this run. Check case selection, API configuration and source integrity. If a run is active, wait; otherwise preview again.'}
+                status=400
+            body=json.dumps(result).encode()
+            self.send_response(status)
+            self.send_header('Content-Type','application/json')
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
+            if not self.valid_host():
+                self.send_error(403)
+                return
             parsed = urlsplit(self.path)
             try:
                 if parsed.path == '/':
                     body = Path(__file__).with_name('index.html').read_bytes()
                     content_type = 'text/html; charset=utf-8'
+                elif parsed.path == '/api/config':
+                    body = json.dumps({'token':jobs.token,'cases':jobs.cases()}).encode()
+                    content_type = 'application/json'
+                elif parsed.path == '/api/job':
+                    body = json.dumps(jobs.status()).encode()
+                    content_type = 'application/json'
                 elif parsed.path == '/api/runs':
                     body = json.dumps(list(runs(root).values())).encode()
                     content_type = 'application/json'
@@ -132,7 +175,7 @@ def main():
     args = parser.parse_args()
     server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(ROOT))
     url = f'http://127.0.0.1:{server.server_port}'
-    print(f'CARE-Sec dashboard: {url}\nSaved results only. No model calls. Press Ctrl+C to stop.', flush=True)
+    print(f'CARE-Sec dashboard: {url}\nViewing saved results makes no model calls. New analysis requires browser confirmation. Press Ctrl+C to stop.', flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     try:
