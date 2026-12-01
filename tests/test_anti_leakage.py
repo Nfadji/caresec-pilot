@@ -167,6 +167,8 @@ def agent_with_recorder(monkeypatch):
     for name, module in (("google", google), ("google.genai", genai),
                          ("google.genai.types", genai.types), ("google.genai.errors", genai.errors)):
         monkeypatch.setitem(sys.modules, name, module)
+    import agent as agent_package
+    monkeypatch.delattr(agent_package, "evaluate", raising=False)
     monkeypatch.delitem(sys.modules, "agent.evaluate", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
     module = importlib.import_module("agent.evaluate")

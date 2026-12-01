@@ -235,7 +235,9 @@ def test_reload_codeql_sarif_matches_the_stored_scan():
         res = verify_hooks.call_hook("reload_codeql_sarif", case_id=rec["case_id"], cwe=rec["cwe"])
         assert res["ok"] and res["hook"] == "reload_codeql_sarif"
         assert res["scanner_result"] == rec["codeql"]
-        assert res["source_hash"] == rec["source_hash"]
+        source = REPO_ROOT / "cases" / f"{rec['case_id']}.java"
+        assert res["source_hash"] == run.compute_sha256(source)
+        assert run.verify_hash(res["source_hash"], rec["source_hash"], source.read_bytes()) != "mismatch"
         assert res["sarif_file"] == f"reports/codeql_sarif/{rec['case_id']}.sarif"
         assert len(res["sarif_hash"]) == 64
 

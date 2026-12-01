@@ -1,3 +1,32 @@
+import json
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolated_lane4_inputs(tmp_path, monkeypatch):
+    """Keep failure scenarios independent of shared demonstration outputs."""
+    import agent.evaluate as agent
+
+    ledger = tmp_path / "reports" / "ledger"
+    integrity_dir = tmp_path / "reports" / "integrity"
+    ledger.mkdir(parents=True)
+    integrity_dir.mkdir(parents=True)
+    evidence = {
+        "case_id": "CASE_01", "variant_id": "CASE_01_A",
+        "cwe": "CWE-22", "file": "cases/CASE_01.java",
+        "source_hash": "b" * 64,
+        "semgrep": {"status": "tool_failed"},
+        "codeql": {"status": "tool_failed"},
+    }
+    (ledger / "CASE_01_A.json").write_text(json.dumps(evidence), encoding="utf-8")
+    report = {
+        "case_id": "CASE_01", "integrity_status": "MISMATCH",
+        "manifest_sha256": "a" * 64, "actual_sha256": "b" * 64,
+    }
+    (integrity_dir / "CASE_01_integrity.json").write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(agent, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(agent, "LEDGER_DIR", ledger)
+
 
 from agent.evaluate import estimate_model_uncertainty
 

@@ -272,8 +272,25 @@ def apply_hook_result(rec: dict[str, Any], hook: str, result: dict[str, Any]) ->
     if not result.get("ok"):
         return new, f"hook failed: {result.get('error') or (result.get('scanner_result') or {}).get('error', 'unknown')}"
     if result.get("source_hash") and rec.get("source_hash") and result["source_hash"] != rec["source_hash"]:
-        new["manifest_hash_match"] = "mismatch"
-        return new, "source hash differs from ledger; source integrity in question"
+        # Hooks report raw bytes; older ledgers may use the other line ending.
+        # Accept only a verified line-ending conversion of the current public case.
+        from scanners.run import compute_sha256, verify_hash
+        from scanners.verify_hooks import _case_path
+
+        equivalent = False
+        try:
+            source_path = _case_path(rec["case_id"])
+            source_bytes = source_path.read_bytes()
+            actual_hash = compute_sha256(source_path)
+            equivalent = (
+                actual_hash == result["source_hash"]
+                and verify_hash(actual_hash, rec["source_hash"], source_bytes) != "mismatch"
+            )
+        except (OSError, ValueError, TypeError, KeyError, PermissionError):
+            pass
+        if not equivalent:
+            new["manifest_hash_match"] = "mismatch"
+            return new, "source hash differs from ledger; source integrity in question"
     if hook == "rerun_pinned_semgrep":
         sr = result["scanner_result"]
         new["semgrep"] = sr
