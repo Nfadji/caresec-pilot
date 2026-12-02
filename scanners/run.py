@@ -39,10 +39,20 @@ def load_manifest(repo_root: Path) -> list[dict]:
 
 
 def get_tool_version(cmd: list[str]) -> str | None:
+    """Read Semgrep's version without treating upgrade notices as provenance."""
+    import re
+
     try:
-        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=15)
-        first_line = out.strip().splitlines()[0] if out.strip() else ""
-        return first_line.strip() or None
+        out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=15)
+        for line in out.splitlines():
+            match = re.fullmatch(
+                r"(?:semgrep\s+)?v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)",
+                line.strip(),
+                flags=re.IGNORECASE,
+            )
+            if match:
+                return match.group(1)
+        return None
     except Exception:
         return None
 
