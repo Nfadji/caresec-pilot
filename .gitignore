@@ -13,3 +13,6 @@ reports/*.log
 /reports/codeql_work/
 /reports/codeql_build.out
 /reports/ledger/scanner_evidence_partial.json
+
+# Local dashboard reviewer notes
+/reports/local_reviews.sqlite3*
