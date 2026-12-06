@@ -23,3 +23,15 @@ Start the dashboard from an activated environment where `GEMINI_API_KEY` and `GE
 A confirmation expires after ten minutes and can start only one run. One job runs at a time. Progress is polled automatically and saved outputs appear when it finishes. Each run gets a new server-generated folder under reports/experiments. Interrupted outputs stay marked as incomplete. Keep the terminal open during analysis. Closing the browser does not cancel a running job. No automatic retries or accuracy summaries are initiated by the dashboard.
 
 The server uses same-origin checks and a per-session request token for actions. It launches the existing experiment CLI through the current Python interpreter without shell commands. Private truth remains outside the analysis inputs. Viewing existing results still needs no API key or model calls. Restart the dashboard if you change its environment variables.
+
+## Review an escalated finding
+
+Select a completed run and open **Escalated findings**. Select a case, then
+choose **Confirmed**, **Dismissed**, or **Needs more evidence** under
+**Human review**. Enter a short reason and select **Save review**. The queue
+shows the latest outcome and the finding keeps a timestamped history.
+
+Review decisions are stored locally in `reports/local_reviews.sqlite3`.
+Back up this file if you want to keep the review history on another computer.
+The local dashboard does not authenticate individual reviewers. Reviewing
+saved results and recording decisions do not use Gemini.

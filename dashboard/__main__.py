@@ -1,6 +1,9 @@
 """Local CARE-Sec experiment dashboard: python -m dashboard."""
 from __future__ import annotations
 import argparse
+import sqlite3
+
+from dashboard import reviews
 import json
 import re
 import webbrowser
@@ -90,7 +93,7 @@ def run_results(root, key):
                 'baselines': assessments})
         except (ValueError, OSError, TypeError, AttributeError) as error:
             warnings.append(path.name + ': ' + str(error))
-    return {'run': info, 'records': records, 'warnings': warnings}
+    return {'run': info, 'records': records, 'warnings': warnings, 'reviews': reviews.history(root, key)}
 
 
 def handler(root, jobs=None):
@@ -112,15 +115,23 @@ def handler(root, jobs=None):
                 payload=json.loads(self.rfile.read(length))
                 if not isinstance(payload,dict):
                     raise ValueError('Invalid request')
-                if self.path == '/api/plan':
+                if self.path == '/api/review':
+                    run = payload.get('run')
+                    if not isinstance(run, str):
+                        raise ValueError('Choose a saved run.')
+                    result = reviews.save(root, run_results(root, run), payload)
+                elif self.path == '/api/plan':
                     result=jobs.plan(payload.get('cases'))
                 elif self.path == '/api/start' and payload.get('confirmed') is True and isinstance(payload.get('plan'),str):
                     result=jobs.start(payload['plan'])
                 else:
                     raise ValueError('Preview and explicitly confirm before starting')
                 status=200
-            except (ValueError, OSError, ImportError, KeyError, TypeError):
+            except (ValueError, OSError, ImportError, KeyError, TypeError, sqlite3.Error) as error:
                 result={'error':'Cannot prepare or start this run. Check case selection, API configuration and source integrity. If a run is active, wait; otherwise preview again.'}
+                if self.path == '/api/review':
+                    result = {'error': str(error) if isinstance(error, ValueError)
+                              else 'Unable to save the review. Check local storage and try again.'}
                 status=400
             body=json.dumps(result).encode()
             self.send_response(status)
@@ -161,7 +172,7 @@ def handler(root, jobs=None):
                 self.send_header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
                 self.end_headers()
                 self.wfile.write(body)
-            except (ValueError, OSError) as error:
+            except (ValueError, OSError, sqlite3.Error):
                 self.send_error(400, 'Unable to read selected results')
         def log_message(self, *args):
             pass
